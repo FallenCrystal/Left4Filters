@@ -102,22 +102,33 @@ text_chance = clf.predict_prob(title="[R18] Swimsuit Mod", tags=["Survivors"])
 image_chance = clf.predict_prob(image="cover.jpg")
 ```
 
-### 2. 命令行 CLI
+### 2. 命令行 CLI 与 Stdin/Stdout JSONL API
 
 ```bash
-# 仅打印路由分数（便于 Shell / 管道集成）
+# 单次预测：仅打印路由分数（便于 Shell / 管道集成）
 python deploy/l4filter.py --prob-only \
   --title "RED HUD FONT V2" --tags "UI" --image cover.jpg
 
-# 输出类别分数和高疑似组件
+# 单次预测：输出类别分数和高疑似组件
 python deploy/l4filter.py \
   --title "Addon Title" --text "Extra notes" --text "[NSFW] Uncensored version" \
   --image img1.jpg img2.jpg --explain
+
+# 常驻进程：通过 stdin/stdout JSONL 供外部应用程序直接命令行管理
+python deploy/l4filter.py --stdio
+# 或使用别名参数 / 直接运行独立入口
+python deploy/l4filter.py --jsonl
+python deploy/jsonl_api.py
 ```
+
+`--stdio` / `--jsonl` 模式下，所有日志、诊断及非 API 输出都会重定向到 `stderr`，确保 `stdout` 仅输出严格的单行 JSON：
+
+1. 模型加载就绪后立即向 `stdout` 输出一条事件：`{"event": "ready", "model": "Left4FiltersModel", "version": "1.1.0", "vision_provider": "CPUExecutionProvider"}`
+2. 逐行读取 `stdin` JSON 请求（`op` 省略时默认为 `"predict"`，也支持 `"health"` 和 `"shutdown"`；可选 `"id"` 会原样透传，出错返回 `{"error": "...", "id": ...}`；图像支持本地路径 `image`/`images` 或 Base64 `image_base64`/`images_base64`）。
 
 ### 3. 轻量 HTTP 微服务（零外部 Web 框架）
 
-内置基于 Python 标准库 `ThreadingHTTPServer` 的 HTTP 接口，可直接供 Rust / Go / Node.js / Python 后端调用：
+内置基于 Python 标准库 `ThreadingHTTPServer` 的 HTTP 接口，可直接供 Rust / Go / Node.js / Python 后端调用（启动监听提示与非 API 输出同样写入 `stderr`）：
 
 ```bash
 python deploy/server.py --host 127.0.0.1 --port 8090
@@ -256,7 +267,8 @@ Left4Filters/
 │   ├── corpse_head.onnx         # 可见尸体与尸体堆的视觉分类头
 │   ├── text_vocab.json          # 零冲突多语言 TF-IDF 词表 (48 KB)
 │   ├── model_config.json        # 预处理配置与基准指标
-│   ├── l4filter.py              # 单文件独立推理 SDK & CLI
+│   ├── l4filter.py              # 推理 SDK、CLI 与 --stdio JSONL 入口
+│   ├── jsonl_api.py             # Stdin/Stdout JSONL API 与 stdout→stderr 隔离
 │   ├── server.py                # 零框架 HTTP 微服务
 │   ├── requirements.txt         # onnxruntime / numpy / pillow
 │   └── README.md                # 部署速查说明

@@ -19,6 +19,7 @@ import logging
 import math
 import os
 import re
+import sys
 from collections import OrderedDict
 from hashlib import sha256
 from pathlib import Path
@@ -29,6 +30,11 @@ from typing import Any, Iterable, NamedTuple, Sequence
 import numpy as np
 import onnxruntime as ort
 from PIL import Image
+
+try:
+    from jsonl_api import api_stdout_channel, serve_jsonl, write_api_line
+except ImportError:
+    from deploy.jsonl_api import api_stdout_channel, serve_jsonl, write_api_line
 
 BBCODE_RE = re.compile(
     r"\[/?(?:\*|h[1-6]|b|i|u|s|strike|spoiler|noparse|code|hr|url|img|"
@@ -111,7 +117,7 @@ _TIMING_LOG = logging.getLogger("left4filters.inference")
 _timing_destination = os.getenv("LEFT4FILTERS_TIMING_LOG")
 if _timing_destination and not _TIMING_LOG.handlers:
     _timing_handler = (
-        logging.StreamHandler() if _timing_destination == "-"
+        logging.StreamHandler(sys.stderr) if _timing_destination == "-"
         else logging.FileHandler(_timing_destination, encoding="utf-8")
     )
     _timing_handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
@@ -769,28 +775,57 @@ def main() -> None:
     ap.add_argument("--text", action="append", help="Additional text to score, repeatable")
     ap.add_argument("--explain", action="store_true", help="Include evidence for suspicious image and text components")
     ap.add_argument("--prob-only", action="store_true", help="Print only the scalar routing score")
+    ap.add_argument(
+        "--stdio", "--jsonl", action="store_true", dest="stdio",
+        help="Run a long-lived stdin/stdout JSONL API process",
+    )
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument(
         "--vision-provider", choices=VISION_PROVIDERS,
         help=f"Vision encoder provider. Defaults to {VISION_PROVIDER_ENV} or cpu.",
     )
+    ap.add_argument(
+        "--vision-cache-size", type=int, default=None,
+        help=(
+            "Maximum cached image batches per process. "
+            f"Defaults to {DEFAULT_VISION_CACHE_SIZE} with --stdio/--jsonl and 0 for one-shot CLI. "
+            "Use 0 to disable caching."
+        ),
+    )
     args = ap.parse_args()
 
-    try:
-        clf = Left4Filter(
-            args.model_dir, num_threads=args.threads, vision_cache_size=0, vision_provider=args.vision_provider,
-        )
-    except VisionProviderError as exc:
-        ap.error(str(exc))
-    tags = [t.strip() for t in args.tags.split(",") if t.strip()] if args.tags else None
-    res = clf.predict(
-        title=args.title, description=args.desc, tags=tags, images=args.image or None,
-        texts=args.text, explain=args.explain and not args.prob_only,
+    if args.stdio and any((args.title, args.desc, args.tags, args.image, args.text, args.explain, args.prob_only)):
+        ap.error("--stdio/--jsonl cannot be combined with one-shot input or output flags")
+
+    vision_cache_size = (
+        args.vision_cache_size if args.vision_cache_size is not None
+        else (DEFAULT_VISION_CACHE_SIZE if args.stdio else 0)
     )
-    if args.prob_only:
-        print(f"{res['prob']:.6f}")
-    else:
-        print(json.dumps(res, ensure_ascii=False))
+
+    with api_stdout_channel() as api_out:
+        try:
+            clf = Left4Filter(
+                args.model_dir,
+                num_threads=args.threads,
+                vision_cache_size=vision_cache_size,
+                vision_provider=args.vision_provider,
+            )
+        except (VisionProviderError, ValueError, OSError) as exc:
+            ap.error(str(exc))
+
+        if args.stdio:
+            serve_jsonl(clf, stdout=api_out)
+            return
+
+        tags = [t.strip() for t in args.tags.split(",") if t.strip()] if args.tags else None
+        res = clf.predict(
+            title=args.title, description=args.desc, tags=tags, images=args.image or None,
+            texts=args.text, explain=args.explain and not args.prob_only,
+        )
+        if args.prob_only:
+            write_api_line(api_out, f"{res['prob']:.6f}")
+        else:
+            write_api_line(api_out, json.dumps(res, ensure_ascii=False, allow_nan=False))
 
 
 if __name__ == "__main__":

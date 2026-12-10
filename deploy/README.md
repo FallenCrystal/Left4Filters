@@ -46,6 +46,27 @@ python l4filter.py --title "Mod Title" --image cover.jpg gallery.jpg \
 python l4filter.py --prob-only --title "Mod Title" --image cover.jpg
 ```
 
+### Stdin/Stdout JSONL API (subprocess management)
+
+Start a long-lived worker process controlled via line-delimited JSON on `stdin` and `stdout`:
+
+```bash
+python l4filter.py --stdio
+# Alias or standalone entry point:
+python l4filter.py --jsonl
+python jsonl_api.py
+```
+
+Non-API output (timing logs, warnings, third-party prints, and native stdout) is always routed to `stderr` so `stdout` carries only valid JSONL lines:
+
+1. Startup emits one ready line when the model finishes loading:
+   `{"event": "ready", "model": "Left4FiltersModel", "version": "1.1.0", "vision_provider": "CPUExecutionProvider"}`
+2. Requests are JSON objects on `stdin`, processed line by line with optional `"id"` passthrough and `"op"` dispatch (`"predict"` by default, `"health"`, or `"shutdown"`):
+   - Predict: `{"id": 1, "title": "...", "description": "...", "tags": ["Textures"], "texts": ["..."], "image": "cover.jpg", "images": ["g1.jpg"], "image_base64": "...", "images_base64": ["..."], "explain": true}` -> flat score object (plus `"id"` when provided). Specify at most one of `image`/`image_base64` and at most one of `images`/`images_base64`.
+   - Health: `{"id": 2, "op": "health"}` -> `{"status": "ok", "model": "...", "version": "...", "vision_provider": "...", "id": 2}`
+   - Shutdown: `{"id": 3, "op": "shutdown"}` -> `{"status": "shutting_down", "id": 3}` then exits `0` (closing `stdin` also exits `0`).
+   - Request errors return `{"error": "...", "id": ...}` without stopping the process.
+
 ### HTTP Service (stdlib only)
 
 ```bash
@@ -54,6 +75,7 @@ python server.py --host 127.0.0.1 --port 8090
 
 - `GET /health` reports the model and `vision_provider`.
 - `POST /predict` accepts `title`, `description`, `tags`, `texts`, `image_base64`, `images_base64` and `explain` as optional JSON fields. Use an array of strings for `tags`, `texts` and `images_base64`.
+- Startup messages and any non-API stdout output are routed to `stderr`.
 
 ## Vision providers
 
@@ -110,9 +132,9 @@ Each provider reports the predicted scores for the first item in `first_item_sco
 
 ## Reusing image features
 
-A long-lived SDK instance or HTTP server caches the embeddings and visual priors of up to 256 image batches. The cache matches the encoded image contents in batch order (up to 12 images per batch) and reuses the features with the text from each request. Batches containing PIL objects use the standard inference path.
+A long-lived SDK instance, JSONL stdio worker, or HTTP server caches the embeddings and visual priors of up to 256 image batches. The cache matches the encoded image contents in batch order (up to 12 images per batch) and reuses the features with the text from each request. Batches containing PIL objects use the standard inference path.
 
-Set `vision_cache_size` on `Left4Filter` or pass `--vision-cache-size` to `server.py` to change the capacity. A value of `0` disables the cache.
+Set `vision_cache_size` on `Left4Filter` or pass `--vision-cache-size` to `l4filter.py`, `jsonl_api.py`, or `server.py` to change the capacity. A value of `0` disables the cache.
 
 ## Scores and evidence
 
